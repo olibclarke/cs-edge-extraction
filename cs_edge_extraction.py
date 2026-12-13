@@ -43,6 +43,7 @@ LABEL_NAMES = "no_label,carbon_gold,intrinsic_ice,extrinsic_ice"
 COMBINED_LABEL_NAMES = "no_label,padded_border,existing_junk,unused"
 DEFAULT_JUNK_SOFT_EDGE_A = 50.0
 DEFAULT_JUNK_REJECTION_DISTANCE_A = 100.0
+DEFAULT_LANE = "default"
 MAX_FLOAT32 = 3.4028234663852886e38
 EXTRACT_JOB_TYPE = "extract_micrographs_multi"
 EXTRACT_SETTINGS = {
@@ -158,7 +159,7 @@ def choose_staging_directory(cs, args, target):
         return None
 
     targets = [target] if target is not None else [
-        worker for worker in cs.get_targets(lane=args.lane) if supports_gpu_extraction(worker)
+        worker for worker in cs.get_targets(lane=args.lane or DEFAULT_LANE) if supports_gpu_extraction(worker)
     ]
     paths = {Path(worker.cache_path) if worker.cache_path else None for worker in targets}
     if len(paths) != 1 or None in paths:
@@ -299,34 +300,38 @@ def endpoint(text):
     job, sep, output = text.partition(":")
     job = job.strip().upper()
     number = job[1:] if job.startswith("J") else job
-    if not sep or not number.isdecimal() or not output.strip():
-        raise argparse.ArgumentTypeError("Use JOB:OUTPUT, for example J42:particles.")
-    return "J" + number, output.strip()
+    output = output.strip()
+    if not number.isdecimal() or (sep and not output):
+        raise argparse.ArgumentTypeError("Use a job UID such as J42, or specify J42:particles.")
+    return "J" + number, output or None
 
 
 def parse_args(argv=None):
     parser = HelpOnErrorParser(
-        usage="%(prog)s PROJECT WORKSPACE --micrographs JOB:OUTPUT --particles JOB:OUTPUT --box PX [options]",
+        usage="%(prog)s PROJECT WORKSPACE MICROGRAPH_JOB PARTICLE_JOB --box PX [options]",
         description="Recover near-edge picks with native CryoSPARC junk fill. The script pads\n"
                     "micrographs for extraction, then restores the original particle coordinates.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
         epilog=r"""Two-exposure pilot
-  python pad_micrographs_for_edge_extraction.py P123 W1 \
-    --micrographs J10:micrographs --particles J20:particles \
-    --box 1024 --fourier-crop 256 --max-exposures 2 --edge-only --target GPU_WORKER
+  python pad_micrographs_for_edge_extraction.py P123 W1 J10 J20 \
+    --box 1024 --fourier-crop 256 --max-exposures 2 --edge-only --dry-run
 
-Add --dry-run to preview the selection. Use the final particles output to keep
-original locations and available CTF. Requires Python 3.10+ and CryoSPARC 5.1+.""",
+Use JOB:OUTPUT to select a specific output or run unattended. The script prompts
+when a job has several compatible outputs. Requires Python 3.10+ and CryoSPARC 5.1+.""",
     )
     parser.add_argument("project", nargs="?", help="CryoSPARC project UID")
     parser.add_argument("workspace", nargs="?", help="CryoSPARC workspace UID for new jobs")
-    parser.add_argument("--micrographs", type=endpoint, metavar="JOB:OUTPUT",
-                        help="Dose-weighted MRC exposures")
-    parser.add_argument("--particles", type=endpoint, metavar="JOB:OUTPUT",
-                        help="Original particle locations")
-    parser.add_argument("--junk-masks", type=endpoint, metavar="JOB:OUTPUT",
-                        help="Read annotations from this matching exposure result instead of --micrographs")
+    parser.add_argument("micrograph_job", nargs="?", type=endpoint, metavar="MICROGRAPH_JOB",
+                        help="Job with dose-weighted MRC exposures")
+    parser.add_argument("particle_job", nargs="?", type=endpoint, metavar="PARTICLE_JOB",
+                        help="Job with original particle locations")
+    parser.add_argument("--micrographs", type=endpoint, metavar="JOB[:OUTPUT]",
+                        help="Named alternative to MICROGRAPH_JOB")
+    parser.add_argument("--particles", type=endpoint, metavar="JOB[:OUTPUT]",
+                        help="Named alternative to PARTICLE_JOB")
+    parser.add_argument("--junk-masks", type=endpoint, metavar="JOB[:OUTPUT]",
+                        help="Use junk annotations from this matching exposure job")
     parser.add_argument("--box", type=int, metavar="PX", help="Even extraction width in native pixels")
     parser.add_argument("--fourier-crop", type=int, metavar="PX", help="Optional output box width in pixels")
     parser.add_argument("--junk-soft-edge-A", type=float, metavar="Å", default=DEFAULT_JUNK_SOFT_EDGE_A,
@@ -338,7 +343,7 @@ original locations and available CTF. Requires Python 3.10+ and CryoSPARC 5.1+."
     junk_rejection.add_argument("--no-junk-rejection", action="store_true",
                                 help="Fill junk regions and keep picks close to the mask")
     scheduler = parser.add_mutually_exclusive_group()
-    scheduler.add_argument("--lane", help="CryoSPARC GPU lane (its workers must share scratch, or use --store-in-job)")
+    scheduler.add_argument("--lane", help="CryoSPARC GPU lane (default: default)")
     scheduler.add_argument("--target", help="Registered CryoSPARC worker for native GPU extraction")
     parser.add_argument("--edge-only", action="store_true", help="Extract only picks rejected by the original boundary check")
     parser.add_argument("--max-exposures", type=int, help="Limit to this many matching exposures, in input exposure order")
@@ -354,9 +359,13 @@ original locations and available CTF. Requires Python 3.10+ and CryoSPARC 5.1+."
     if not argv:
         parser.print_help()
         parser.exit()
-    args = parser.parse_args(argv)
-    required = {"project": "PROJECT", "workspace": "WORKSPACE", "micrographs": "--micrographs",
-                "particles": "--particles", "box": "--box"}
+    args = parser.parse_intermixed_args(argv)
+    if (args.micrograph_job or args.particle_job) and (args.micrographs or args.particles):
+        parser.error("Pass source jobs as MICROGRAPH_JOB and PARTICLE_JOB, or use --micrographs and --particles.")
+    args.micrographs = args.micrographs or args.micrograph_job
+    args.particles = args.particles or args.particle_job
+    required = {"project": "PROJECT", "workspace": "WORKSPACE", "micrographs": "MICROGRAPH_JOB",
+                "particles": "PARTICLE_JOB", "box": "--box"}
     missing = [label for field, label in required.items() if getattr(args, field) is None]
     if missing:
         parser.error(f"Missing required arguments {', '.join(missing)}.")
@@ -373,20 +382,55 @@ original locations and available CTF. Requires Python 3.10+ and CryoSPARC 5.1+."
     if args.write_workers < 1:
         parser.error("--write-workers must be positive.")
     if not (args.lane or args.target or args.dry_run or args.prepare_only):
-        parser.error("Provide --lane or --target for native GPU extraction, or use --prepare-only or --dry-run.")
+        args.lane = DEFAULT_LANE
     args.project = "P" + args.project.upper().lstrip("P")
     args.workspace = "W" + args.workspace.upper().lstrip("W")
     return args
 
 
-def get_source(project, source, kind):
-    job = project.find_job(source[0])
-    spec = job.outputs.get(source[1])
-    if spec is None or spec.type != kind:
-        options = ", ".join(name for name, output in job.outputs.items() if output.type == kind)
-        raise ValueError(f"{source[0]}:{source[1]} is not a {kind} result. Available {kind} outputs: "
-                         f"{options or 'none'}.")
-    return job.load_output(source[1]), spec
+def choose_output(job_uid, kind, matches):
+    options = ", ".join(f"{job_uid}:{name}" for name in matches)
+    if not sys.stdin.isatty():
+        raise ValueError(f"{job_uid} has several compatible {kind} outputs. Specify one as JOB:OUTPUT. "
+                         f"Choices are {options}.")
+
+    print(f"Choose a {kind} output from {job_uid}.")
+    choices = {}
+    for number, (name, spec) in enumerate(matches.items(), start=1):
+        count = spec.num_items
+        rows = f" ({count:,} rows)" if count is not None else ""
+        print(f"  {number}. {name}{rows}")
+        choices[str(number)] = name
+    while True:
+        try:
+            response = input("Output number (Enter to cancel): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            response = ""
+        if not response:
+            raise ValueError(f"Output selection cancelled for {job_uid}.")
+        if response in choices:
+            return choices[response]
+        print(f"Enter a number from 1 to {len(choices)}.")
+
+
+def get_source(project, source, kind, required=()):
+    job_uid, name = source
+    job = project.find_job(job_uid)
+    required = set(required)
+    matches = {key: spec for key, spec in job.outputs.items()
+               if spec.type == kind and (name is not None or spec.num_items != 0)
+               and required.issubset(slot.name for slot in (*spec.slots, *spec.results))}
+    if name is not None:
+        if name not in matches:
+            options = ", ".join(matches) or "none"
+            raise ValueError(f"{job_uid}:{name} is not a compatible {kind} output. Available outputs are {options}.")
+    elif not matches:
+        raise ValueError(f"{job_uid} has no populated, compatible {kind} outputs.")
+    elif len(matches) == 1:
+        name = next(iter(matches))
+    else:
+        name = choose_output(job_uid, kind, matches)
+    return job.load_output(name), matches[name], (job_uid, name)
 
 
 def supports_gpu_extraction(target):
@@ -944,9 +988,18 @@ def run():
     cs, _ = connect_cryosparc(args.instance_info)
     target = validate_native_workflow(cs, args)
     project = cs.find_project(args.project)
-    exposures, exposure_spec = get_source(project, args.micrographs, "exposure")
-    particles, particle_spec = get_source(project, args.particles, "particle")
-    junk_source = get_source(project, args.junk_masks, "exposure") if args.junk_masks else None
+    exposures, exposure_spec, args.micrographs = get_source(
+        project, args.micrographs, "exposure", required=("micrograph_blob", "mscope_params"),
+    )
+    particles, particle_spec, args.particles = get_source(project, args.particles, "particle", required=("location",))
+    junk_source = None
+    if args.junk_masks:
+        junk_exposures, junk_spec, args.junk_masks = get_source(
+            project, args.junk_masks, "exposure", required=("annotation_blob",),
+        )
+        if "annotation_blob" not in junk_exposures.prefixes():
+            raise ValueError("The selected junk-mask result does not contain annotations.")
+        junk_source = junk_exposures, junk_spec
     rows_by_exposure, edge_count, unmatched = select_rows(
         exposures, particles, args.box, args.edge_only, args.max_exposures,
     )
@@ -957,8 +1010,6 @@ def run():
     if not args.no_junk_rejection:
         cli_status(f"Native junk rejection distance is {args.junk_rejection_distance_A:g} Å "
                    "from the soft junk mask edge.")
-    if junk_source is not None and "annotation_blob" not in junk_source[0].prefixes():
-        raise ValueError("The selected junk-mask result does not contain annotations.")
     if args.dry_run:
         if junk_source is not None:
             match_junk_exposures(exposures, list(rows_by_exposure), junk_source[0])
