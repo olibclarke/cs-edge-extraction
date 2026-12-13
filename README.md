@@ -10,9 +10,7 @@ The combined mask covers the added border (cyan) and existing junk annotations (
 
 ![Three particle crops from the same micrograph. The top row shows the padded input, the bottom row shows native CryoSPARC junk fill, and dashed lines mark the detector boundary.](docs/images/edge-particles.png)
 
-The top row shows Fourier-cropped references from the zero-padded input. The bottom row shows the matching particles from native CryoSPARC extraction. This pilot used a 1024 px box cropped to 256 px, a 50 Å junk-mask taper, and near-junk rejection disabled to illustrate the fill.
-
-For display, all panels use a Gaussian low-pass with half-amplitude at 30 Å. The micrograph keeps the full field of view. Both particle rows use the micrograph’s contrast polarity, with a shared intensity scale within each pair.
+The top row shows Fourier-cropped references from the zero-padded input. The bottom row shows the matching particles from native CryoSPARC extraction. 
 
 ## Setup
 
