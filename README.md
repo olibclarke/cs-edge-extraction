@@ -15,20 +15,22 @@ An existing `~/instance_info.json` or a path passed with `--instance-info` also 
 
 ## Run a pilot
 
-Choose a dose-weighted MRC exposure output and picks from the same micrographs. Substitute your project, workspace, jobs and extraction settings.
+Use the job IDs for your dose-weighted MRC exposures and picks from the same micrographs. Substitute your project, workspace and job IDs.
 
 ```bash
-python cs_edge_extraction.py P123 W1 \
-  --micrographs J10 --particles J20 \
-  --box 1024 --fourier-crop 256 --max-exposures 2 --edge-only \
-  --dry-run
+python cs_edge_extraction.py P123 W1 J10 J20 \
+  --box 1024 --fourier-crop 256 --max-exposures 2 --edge-only --dry-run
 ```
 
-Remove `--dry-run` to start. The pilot starts with picks that the original boundary check would reject. Remove `--edge-only` and `--max-exposures` for a full run. Keep the script running through extraction and coordinate restoration, then connect downstream jobs to the final `particles` output printed in the terminal. Native junk rejections are published as `particles_rejected` on the padded grid.
+Give the micrograph job first and the particle job second. You can also name them with `--micrographs` and `--particles`. The script selects a sole compatible output automatically and prompts with a numbered list if several match. Use `JOB:OUTPUT`, such as `J10:micrographs`, to choose an output directly or run unattended. Native extraction uses CryoSPARC's `default` lane unless you pass `--lane` or `--target`.
+
+Native GPU extraction is the default. Use `--extract-with cpu` to switch to CPU extraction. Add `--gpus 2` or `--cpus 8` to select the mode and request that many GPUs or CPU cores. Omit the count to use the native job's default. Use `--write-workers 2` to stage two micrographs concurrently.
+
+Remove `--dry-run` to start. The pilot starts with picks that the original boundary check would reject. Remove `--edge-only` and `--max-exposures` for a full run. Keep the script running through extraction and coordinate restoration, then connect downstream jobs to the final `particles` output printed in the terminal. The script preserves per-particle CTF or evaluates it from the original exposures when available. Native junk rejections are published as `particles_rejected` on the padded grid.
 
 ## Masks and scratch
 
-- Existing active junk regions are combined with the padded border. Use `--junk-masks J30:exposures` for separate annotations with matching exposure UIDs and geometry.
+- Existing active junk regions are combined with the padded border. Use `--junk-masks J30` for separate annotations with matching exposure UIDs and geometry.
 - The combined mask tapers 50 Å into the micrograph by default (`--junk-soft-edge-A`). Native junk rejection requires another 100 Å from the soft mask edge (`--junk-rejection-distance-A`). Together the defaults put the cutoff about 150 Å inside a clear, straight edge. `--no-junk-rejection` disables that distance filter.
-- Padded inputs go to the scratch directory configured in CryoSPARC by default. For node-local scratch, run the script on the worker you select with `--target`. Use `--lane` when its workers share the configured scratch directory. Add `--store-in-job` to put padded inputs in the External job directory on project storage. Keep the files available while jobs reference them. Use `--write-workers 2` to try concurrent staging on fast storage.
+- Padded inputs go to the scratch directory configured in CryoSPARC. For node-local scratch, run the script on the worker you select with `--target`. When staging to scratch in a multi-worker lane, its workers must share that directory. Add `--store-in-job` to put padded inputs in the External job directory on project storage. Keep the files available while jobs reference them.
 - Use `--prepare-only` to publish padded inputs for manual extraction. In the native job, enable **Noise-fill junk regions** and **Reject particles near junk**, set the distance, and turn off **Recenter using aligned shifts**. Run the script with no arguments or with `--help` to see all options.

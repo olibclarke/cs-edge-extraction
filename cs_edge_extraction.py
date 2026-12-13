@@ -4,7 +4,7 @@
 Supply a motion-corrected exposure result and particle picks in the original
 micrograph coordinates. The External preparation job writes padded MRCs and
 matching junk labels, then translates the picks on the padded grid. Native
-GPU Extract from Micrographs fills the labeled margins. The final External
+CPU or GPU Extract from Micrographs fills the labeled margins. The final External
 result links the extracted images to the original exposure geometry.
 
 Requires CryoSPARC v5.1+ and write access to the project directory. The junk
@@ -45,7 +45,7 @@ DEFAULT_JUNK_SOFT_EDGE_A = 50.0
 DEFAULT_JUNK_REJECTION_DISTANCE_A = 100.0
 DEFAULT_LANE = "default"
 MAX_FLOAT32 = 3.4028234663852886e38
-EXTRACT_JOB_TYPE = "extract_micrographs_multi"
+EXTRACT_JOB_TYPES = {"gpu": "extract_micrographs_multi", "cpu": "extract_micrographs_cpu_parallel"}
 EXTRACT_SETTINGS = {
     "junk_noise_fill": True,
     "reject_junk_picks": True,
@@ -159,7 +159,7 @@ def choose_staging_directory(cs, args, target):
         return None
 
     targets = [target] if target is not None else [
-        worker for worker in cs.get_targets(lane=args.lane or DEFAULT_LANE) if supports_gpu_extraction(worker)
+        worker for worker in cs.get_targets(lane=args.lane or DEFAULT_LANE) if supports_extraction(worker, args)
     ]
     paths = {Path(worker.cache_path) if worker.cache_path else None for worker in targets}
     if len(paths) != 1 or None in paths:
@@ -314,7 +314,7 @@ def parse_args(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
         epilog=r"""Two-exposure pilot
-  python pad_micrographs_for_edge_extraction.py P123 W1 J10 J20 \
+  python cs_edge_extraction.py P123 W1 J10 J20 \
     --box 1024 --fourier-crop 256 --max-exposures 2 --edge-only --dry-run
 
 Use JOB:OUTPUT to select a specific output or run unattended. The script prompts
@@ -342,9 +342,13 @@ when a job has several compatible outputs. Requires Python 3.10+ and CryoSPARC 5
                                 help="Minimum center distance in Å from the soft junk mask edge (default 100)")
     junk_rejection.add_argument("--no-junk-rejection", action="store_true",
                                 help="Fill junk regions and keep picks close to the mask")
+    parser.add_argument("--extract-with", choices=("gpu", "cpu"), help="Native extraction mode (default: GPU)")
+    resources = parser.add_mutually_exclusive_group()
+    resources.add_argument("--gpus", type=int, metavar="N", help="Request N GPUs and select native GPU extraction")
+    resources.add_argument("--cpus", type=int, metavar="N", help="Request N CPU cores and select native CPU extraction")
     scheduler = parser.add_mutually_exclusive_group()
-    scheduler.add_argument("--lane", help="CryoSPARC GPU lane (default: default)")
-    scheduler.add_argument("--target", help="Registered CryoSPARC worker for native GPU extraction")
+    scheduler.add_argument("--lane", help="CryoSPARC queue lane (default: default)")
+    scheduler.add_argument("--target", help="Registered CryoSPARC worker for native extraction")
     parser.add_argument("--edge-only", action="store_true", help="Extract only picks rejected by the original boundary check")
     parser.add_argument("--max-exposures", type=int, help="Limit to this many matching exposures, in input exposure order")
     parser.add_argument("--prepare-only", action="store_true", help="Publish padded inputs without queuing extraction")
@@ -381,6 +385,15 @@ when a job has several compatible outputs. Requires Python 3.10+ and CryoSPARC 5
         parser.error("--max-exposures must be positive.")
     if args.write_workers < 1:
         parser.error("--write-workers must be positive.")
+    if args.gpus is not None and args.gpus < 1:
+        parser.error("--gpus must be positive.")
+    if args.cpus is not None and args.cpus < 1:
+        parser.error("--cpus must be positive.")
+    if args.gpus is not None and args.extract_with == "cpu":
+        parser.error("--gpus requires GPU extraction.")
+    if args.cpus is not None and args.extract_with == "gpu":
+        parser.error("--cpus requires CPU extraction.")
+    args.extract_with = args.extract_with or ("cpu" if args.cpus is not None else "gpu")
     if not (args.lane or args.target or args.dry_run or args.prepare_only):
         args.lane = DEFAULT_LANE
     args.project = "P" + args.project.upper().lstrip("P")
@@ -433,9 +446,13 @@ def get_source(project, source, kind, required=()):
     return job.load_output(name), matches[name], (job_uid, name)
 
 
-def supports_gpu_extraction(target):
+def supports_extraction(target, args):
     config = target.config
-    return config.type != "node" or bool(config.resource_slots.GPU)
+    if config.type != "node":
+        return True  # Cluster resource allocation is managed by its scheduler.
+    if args.extract_with == "cpu":
+        return len(config.resource_slots.CPU) >= (args.cpus or 1)
+    return len(config.resource_slots.GPU) >= (args.gpus or 1)
 
 
 def validate_native_workflow(cs, args):
@@ -448,13 +465,20 @@ def validate_native_workflow(cs, args):
         lanes = {lane.name for lane in cs.get_lanes()}
         if args.lane not in lanes:
             raise ValueError(f"Unknown lane {args.lane!r}. Available lanes: {', '.join(sorted(lanes)) or 'none'}.")
+        if (args.gpus or args.cpus) and not (args.dry_run or args.prepare_only):
+            if not any(supports_extraction(worker, args) for worker in cs.get_targets(lane=args.lane)):
+                count = args.gpus or args.cpus
+                units = "GPUs" if args.extract_with == "gpu" else "CPU cores"
+                raise ValueError(f"No worker in lane {args.lane!r} has the requested {count} {units} registered.")
     if args.target:
         targets = {target.name: target for target in cs.get_targets()}
         if args.target not in targets:
             raise ValueError(f"Unknown worker {args.target!r}. Available workers: {', '.join(sorted(targets)) or 'none'}.")
         target = targets[args.target]
-        if not getattr(args, "prepare_only", False) and not supports_gpu_extraction(target):
-            raise ValueError(f"Worker {args.target!r} has no GPUs registered with CryoSPARC.")
+        if not args.prepare_only and not supports_extraction(target, args):
+            count = args.gpus or args.cpus or 1
+            units = "GPU slots" if args.extract_with == "gpu" else "CPU cores"
+            raise ValueError(f"Worker {args.target!r} needs at least {count} registered {units} for extraction.")
         return target
     return None
 
@@ -934,12 +958,17 @@ def prepare_and_extract(project, project_dir, args, exposures, exposure_spec,
               "reject_junk_picks": reject_near_junk, "min_dist": args.junk_rejection_distance_A}
     if args.fourier_crop is not None:
         params["bin_size_pix"] = args.fourier_crop
+    if args.gpus is not None:
+        params["compute_num_gpus"] = args.gpus
+    if args.cpus is not None:
+        params["compute_num_cores"] = args.cpus
     extract = project.create_job(
-        args.workspace, type=EXTRACT_JOB_TYPE, title="Extract padded edge picks with native junk fill",
+        args.workspace, type=EXTRACT_JOB_TYPES[args.extract_with], title="Extract padded edge picks with native junk fill",
         connections={"micrographs": (preparation.uid, "micrographs"), "particles": (preparation.uid, "picks")},
         params=params,
     )
-    cli_status(f"Queuing {project.uid}/{extract.uid} native GPU extraction on {args.target or args.lane}.")
+    cli_status(f"Queuing {project.uid}/{extract.uid} native {args.extract_with.upper()} extraction "
+               f"on {args.target or args.lane}.")
     extract.queue(lane=args.lane, target=args.target)
     extract.wait_for_done(error_on_incomplete=True)
     output_box = args.fourier_crop or args.box
