@@ -12,6 +12,8 @@ The combined mask covers the added border (cyan) and existing junk annotations (
 
 The top row shows Fourier-cropped references from the zero-padded input. The bottom row shows the matching particles from native CryoSPARC extraction. This pilot used a 1024 px box cropped to 256 px, a 50 Å junk-mask taper, and near-junk rejection disabled to illustrate the fill.
 
+For display, all panels use a Gaussian low-pass with half-amplitude at 30 Å. The micrograph keeps the full field of view, and contrast polarity and scaling are matched within each particle pair.
+
 ## Setup
 
 Download the single Python script. Run it with Python 3.10+ on a host with write access to the project directory. Use CryoSPARC 5.1+ and match the SDK to your server version. For CryoSPARC 5.1, install and sign in with these commands.
