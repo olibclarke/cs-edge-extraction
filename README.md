@@ -12,7 +12,7 @@ The combined mask covers the added border (cyan) and existing junk annotations (
 
 The top row shows Fourier-cropped references from the zero-padded input. The bottom row shows the matching particles from native CryoSPARC extraction. This pilot used a 1024 px box cropped to 256 px, a 50 Å junk-mask taper, and near-junk rejection disabled to illustrate the fill.
 
-For display, all panels use a Gaussian low-pass with half-amplitude at 30 Å. The micrograph keeps the full field of view, and contrast polarity and scaling are matched within each particle pair.
+For display, all panels use a Gaussian low-pass with half-amplitude at 30 Å. The micrograph keeps the full field of view. Both particle rows use the micrograph’s contrast polarity, with a shared intensity scale within each pair.
 
 ## Setup
 
