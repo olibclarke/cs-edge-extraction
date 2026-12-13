@@ -2,16 +2,6 @@
 
 `cs_edge_extraction.py` pads motion-corrected micrographs so picks near the detector boundary can pass native extraction. CryoSPARC noise-fills the labeled margins. The script publishes the retained particles with their original micrograph coordinates and available CTF.
 
-## Illustrated example
-
-![Simulated padded micrograph beside its combined junk-mask overlay. Cyan shows the added border, amber shows existing junk, and boxes A through C mark edge-crossing picks.](docs/images/micrograph-mask.png)
-
-The cyan border and amber interior junk form a single mask. Boxes A–C show where extraction crosses the original detector boundary.
-
-![Three simulated edge-particle crops before and after illustrative noise fill. Dashed cyan lines mark the original detector edge.](docs/images/edge-particles.png)
-
-The same three crops are shown before and after simulated noise fill. Each 1024 px crop is displayed at 256 px after Fourier cropping. The dashed line marks where measured micrograph pixels end.
-
 ## Setup
 
 Download the single Python script. Run it with Python 3.10+ on a host with write access to the project directory. Use CryoSPARC 5.1+ and match the SDK to your server version. For CryoSPARC 5.1, install and sign in with these commands.
